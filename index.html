@@ -462,7 +462,8 @@ ul, ol { list-style: none; }
 }
 .hero-fig-label { font-size: 11px; opacity: 0.7; margin-bottom: 4px; font-weight: 500; letter-spacing: 0.01em; }
 .hero-fig-value { font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
-
+.hero-breakdown-btn { display: block; margin: 14px auto 0; background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.25); color: #fff; font-size: 13px; font-weight: 600; padding: 8px 20px; border-radius: 20px; cursor: pointer; }
+.hero-breakdown-btn:active { background: rgba(255,255,255,0.25); }
 
 /* Product row figures */
 .product-figs { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; font-family: 'Inter', 'Manrope', system-ui, sans-serif; font-feature-settings: 'tnum' 1; }
@@ -742,6 +743,10 @@ ul, ol { list-style: none; }
 .sale-discount-toggle button.active { background: var(--teal); color: #fff; }
 .sale-discount-input { flex: 1; min-width: 0; }
 .sale-discount-remove { background: none; border: none; cursor: pointer; color: var(--gray-500); font-size: 18px; padding: 2px 6px; line-height: 1; }
+.quick-add-overlay { position: absolute; inset: 0; background: var(--white); z-index: 5; padding: 20px; display: flex; flex-direction: column; border-radius: 16px; }
+:root[data-theme="dark"] .quick-add-overlay { background: var(--gray-900); }
+.quick-add-overlay h3 { font-size: 16px; font-weight: 700; margin: 0 0 16px; color: var(--gray-900); }
+:root[data-theme="dark"] .quick-add-overlay h3 { color: var(--gray-100); }
 .sale-discount-summary { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; font-size: 13px; color: var(--gray-600); }
 .sale-discount-summary .discount-amt { color: var(--red); font-weight: 600; }
 .sale-total-row span:first-child { font-size: 14px; font-weight: 600; color: var(--gray-700); }
@@ -1242,6 +1247,7 @@ textarea.paste-text { min-height: 190px; font-size: 15px; line-height: 1.55; }
       <button class="nav-item" data-page="invoices"><span class="nav-icon" data-icon="credit-card"></span><span class="nav-label">Invoices</span></button>
       <button class="nav-item" data-page="fulfilment"><span class="nav-icon" data-icon="check"></span><span class="nav-label">Fulfilment</span></button>
       <button class="nav-item" data-page="analytics"><span class="nav-icon" data-icon="chart"></span><span class="nav-label">My Numbers</span></button>
+      <button class="nav-item" id="navUnpaidStock" style="display:none"><span class="nav-icon" data-icon="box"></span><span class="nav-label">Unpaid stock</span></button>
       <button class="nav-item" data-page="settings"><span class="nav-icon" data-icon="gear"></span><span class="nav-label">Settings</span></button>
     </nav>
     <div class="sidebar-biz-link" id="sidebarBizLink"></div>
@@ -1262,13 +1268,14 @@ textarea.paste-text { min-height: 190px; font-size: 15px; line-height: 1.55; }
           <div class="hero-greeting" id="heroGreeting"></div>
           <div class="hero-name" id="heroName"></div>
           <div class="hero-biz" id="heroBiz"></div>
-          <div class="hero-net-label">Net this month</div>
+          <div class="hero-net-label">Net profit (all time)</div>
           <div class="hero-net-value" id="heroNet"><span class="nairasym">₦</span>0</div>
           <div class="hero-figures">
             <div class="hero-fig"><div class="hero-fig-label">Revenue</div><div class="hero-fig-value" id="heroRevenue">₦0</div></div>
             <div class="hero-fig"><div class="hero-fig-label">Expenses</div><div class="hero-fig-value" id="heroExpenses">₦0</div></div>
             <div class="hero-fig"><div class="hero-fig-label">Sales</div><div class="hero-fig-value" id="heroSales">0</div></div>
           </div>
+          <button type="button" class="hero-breakdown-btn" id="heroBreakdownBtn">Monthly breakdown</button>
         </div>
         <div class="backup-banner" id="backupBanner" style="display:none" role="status">
           <div class="backup-banner-text"><strong>Back up your data?</strong> <span id="backupBannerText"></span></div>
@@ -1881,7 +1888,10 @@ function computeMonthNumbers(month, entries, costHistory, creditPayments, busine
     lostCost: 0, lostUnits: 0, lostEntries: 0, writtenOff: 0, writeOffCount: 0, missingCostSales: 0, missingCostProducts: {}, lostMissing: 0, lostMissingProducts: {}, entryCount: 0,
     discountsGiven: 0, discountCount: 0 };
   (entries || []).forEach(function(e) {
-    if (typeof e.date !== 'string' || e.date.indexOf(month) !== 0) return;
+    if (typeof e.date !== 'string') return;
+    // For expenses, use attributionMonth if set; otherwise use entry date
+    var entryMonth = (e.type === 'expense' && e.attributionMonth) ? e.attributionMonth : e.date.slice(0, 7);
+    if (entryMonth !== month) return;
     r.entryCount++;
     if (e.type === 'sale') {
       r.salesCount++;
@@ -3059,44 +3069,61 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
   }
 
   function calcHomeFigures() {
-    var month = currentMonthStr();
-    var entries = DataStore.getEntries({});
-    var monthEntries = entries.filter(function(e) { return e.date.indexOf(month) === 0; });
+    return calcFiguresForPeriod(null); // null = all time
+  }
 
-    // Revenue: paid sales this month + credit payments received this month for sales
+  function calcFiguresForPeriod(month) {
+    var entries = DataStore.getEntries({});
+    var filtered = month ? entries.filter(function(e) { return e.date.indexOf(month) === 0; }) : entries;
+
+    // Revenue: paid sales + credit payments received
     var revenue = 0;
-    monthEntries.forEach(function(e) {
+    filtered.forEach(function(e) {
       if (e.type === 'sale' && e.paymentStatus === 'paid') revenue += (e.total || 0);
     });
-    // Credit payments received this month (for sale entries)
     var allCreditPayments = DataStore._get('baseline_credit_payments') || [];
     allCreditPayments.forEach(function(cp) {
       if (cp.type !== 'payment') return;
-      if (cp.date.indexOf(month) !== 0) return;
+      if (month && cp.date.indexOf(month) !== 0) return;
       var entry = DataStore.getEntryById(cp.entryId);
       if (entry && entry.type === 'sale' && entry.paymentStatus === 'credit') revenue += cp.amount;
     });
 
-    // Expenses: paid expenses + paid stock costs + supplier payments this month
+    // Expenses: paid expenses + paid stock costs + supplier payments
     var expenses = 0;
-    monthEntries.forEach(function(e) {
+    filtered.forEach(function(e) {
       if (e.type === 'expense' && e.paymentStatus === 'paid') expenses += (e.amount || 0);
       if (e.type === 'stock_received' && e.paymentStatus === 'paid') expenses += (e.costTotal || 0);
     });
     allCreditPayments.forEach(function(cp) {
       if (cp.type !== 'payment') return;
-      if (cp.date.indexOf(month) !== 0) return;
+      if (month && cp.date.indexOf(month) !== 0) return;
       var entry = DataStore.getEntryById(cp.entryId);
       if (entry && (entry.type === 'expense' || entry.type === 'stock_received') && entry.paymentStatus === 'credit') expenses += cp.amount;
     });
 
-    // Sales count
-    var salesCount = monthEntries.filter(function(e) { return e.type === 'sale'; }).length;
-
+    var salesCount = filtered.filter(function(e) { return e.type === 'sale'; }).length;
     return { revenue: revenue, expenses: expenses, salesCount: salesCount };
   }
 
   function calcOrdersDue() { return getFulfilmentOrders().length; }
+
+  function calcUnpaidStock() {
+    var entries = DataStore.getEntries({});
+    var creditPayments = DataStore._get('baseline_credit_payments') || [];
+    var unpaid = [];
+    entries.forEach(function(e) {
+      if (e.type !== 'stock_received' || e.paymentStatus !== 'credit') return;
+      var totalPaid = 0;
+      creditPayments.forEach(function(cp) {
+        if (cp.entryId === e.id && cp.type === 'payment') totalPaid += cp.amount;
+      });
+      var balance = (e.costTotal || 0) - totalPaid;
+      if (balance > 0) unpaid.push({ entry: e, balance: balance, totalPaid: totalPaid });
+    });
+    var total = unpaid.reduce(function(s, u) { return s + u.balance; }, 0);
+    return { items: unpaid, total: total };
+  }
 
   function renderHome() { setTimeout(function(){ try { window.renderIcons(); } catch(e){} }, 0);
     var s = DataStore.getSettings();
@@ -3167,6 +3194,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       else { badge.style.display = 'none'; }
     }
     renderLowStockBell();
+    updateUnpaidStockNav();
     renderBackupBanner(); try { setTimeout(showPasteLogPromo, 500); } catch (e) {}
   }
 
@@ -3369,9 +3397,105 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       });
     });
   }
+  // Unpaid stock nav
+  document.getElementById('navUnpaidStock').addEventListener('click', function() {
+    closeMobileSidebar();
+    setTimeout(openUnpaidStockModal, 150);
+  });
+
+  function updateUnpaidStockNav() {
+    var us = calcUnpaidStock();
+    var el = document.getElementById('navUnpaidStock');
+    if (el) el.style.display = us.items.length > 0 ? '' : 'none';
+  }
+
+  function openUnpaidStockModal() {
+    var us = calcUnpaidStock();
+    if (us.items.length === 0) {
+      openModal('<p style="text-align:center;padding:20px;color:var(--gray-500)">No unpaid stock. All supplier payments are up to date.</p>', 'Unpaid stock', {compact: true});
+      return;
+    }
+    var html = '<div style="background:var(--warn-soft);padding:14px;border-radius:10px;margin-bottom:16px;text-align:center">'
+      + '<div style="font-size:12px;color:var(--gray-600)">Total unpaid</div>'
+      + '<div style="font-weight:700;font-size:22px;color:var(--bad);font-feature-settings:\'tnum\' 1">' + formatNaira(us.total) + '</div>'
+      + '</div>';
+    us.items.forEach(function(u) {
+      var e = u.entry;
+      html += '<div style="padding:12px 0;border-bottom:1px solid var(--gray-200)">'
+        + '<div style="display:flex;justify-content:space-between;align-items:baseline">'
+        +   '<span style="font-weight:600;font-size:14px">' + escapeHtml(e.productName || 'Stock') + '</span>'
+        +   '<span style="font-weight:700;font-size:14px;color:var(--bad);font-feature-settings:\'tnum\' 1">' + formatNaira(u.balance) + '</span>'
+        + '</div>'
+        + '<div style="font-size:12px;color:var(--gray-500);margin-top:2px">'
+        +   e.quantity + ' units · ' + formatShortDate(e.date)
+        +   (e.supplierName ? ' · ' + escapeHtml(e.supplierName) : '')
+        +   (u.totalPaid > 0 ? ' · Paid so far: ' + formatNaira(u.totalPaid) : '')
+        + '</div>'
+        + '</div>';
+    });
+    openModal(html, 'Unpaid stock');
+  }
+
   document.getElementById('cardLog').addEventListener('click', function() {
     openEntryChooser();
   });
+
+  // Monthly breakdown
+  var breakdownMonth = currentMonthStr();
+  document.getElementById('heroBreakdownBtn').addEventListener('click', function() {
+    if (figuresLocked()) { showToast('Unlock figures first.', 'info'); return; }
+    breakdownMonth = currentMonthStr();
+    openBreakdownModal();
+  });
+
+  function getAvailableMonths() {
+    var entries = DataStore.getEntries({});
+    var months = {};
+    entries.forEach(function(e) { if (e.date && e.date.length >= 7) months[e.date.slice(0, 7)] = true; });
+    return Object.keys(months).sort();
+  }
+
+  function openBreakdownModal() {
+    var figs = calcFiguresForPeriod(breakdownMonth);
+    var net = figs.revenue - figs.expenses;
+    var neg = net < 0;
+    var months = getAvailableMonths();
+    var minMonth = months.length ? months[0] : breakdownMonth;
+    var maxMonth = months.length ? months[months.length - 1] : breakdownMonth;
+    var atMin = breakdownMonth <= minMonth;
+    var atMax = breakdownMonth >= maxMonth;
+
+    var html = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">'
+      + '<button type="button" class="btn btn-secondary btn-sm" id="bdPrev"' + (atMin ? ' disabled' : '') + '>←</button>'
+      + '<span style="font-weight:700;font-size:16px" id="bdLabel">' + formatMonthLabel(breakdownMonth) + '</span>'
+      + '<button type="button" class="btn btn-secondary btn-sm" id="bdNext"' + (atMax ? ' disabled' : '') + '>→</button>'
+      + '</div>'
+      + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px">'
+      +   '<div style="background:var(--teal-soft);padding:14px;border-radius:10px"><div style="font-size:12px;color:var(--gray-600)">Revenue</div><div style="font-weight:700;font-size:18px;font-feature-settings:\'tnum\' 1">' + formatNaira(figs.revenue) + '</div></div>'
+      +   '<div style="background:var(--teal-soft);padding:14px;border-radius:10px"><div style="font-size:12px;color:var(--gray-600)">Expenses</div><div style="font-weight:700;font-size:18px;font-feature-settings:\'tnum\' 1">' + formatNaira(figs.expenses) + '</div></div>'
+      +   '<div style="background:var(--teal-soft);padding:14px;border-radius:10px"><div style="font-size:12px;color:var(--gray-600)">Sales</div><div style="font-weight:700;font-size:18px">' + figs.salesCount + '</div></div>'
+      +   '<div style="background:' + (neg ? 'var(--warn-soft)' : 'var(--teal-soft)') + ';padding:14px;border-radius:10px"><div style="font-size:12px;color:var(--gray-600)">Net profit</div><div style="font-weight:700;font-size:18px;color:' + (neg ? 'var(--bad)' : 'var(--teal)') + ';font-feature-settings:\'tnum\' 1">' + (neg ? '-' : '') + formatNaira(Math.abs(net)) + '</div></div>'
+      + '</div>';
+
+    openModal(html, 'Monthly breakdown', {compact: true});
+
+    document.getElementById('bdPrev').addEventListener('click', function() {
+      breakdownMonth = prevMonthOf(breakdownMonth);
+      closeModal();
+      setTimeout(openBreakdownModal, 100);
+    });
+    document.getElementById('bdNext').addEventListener('click', function() {
+      breakdownMonth = nextMonthOf(breakdownMonth);
+      closeModal();
+      setTimeout(openBreakdownModal, 100);
+    });
+  }
+
+  function nextMonthOf(m) {
+    var parts = m.split('-'); var y = parseInt(parts[0]); var mo = parseInt(parts[1]);
+    mo++; if (mo > 12) { mo = 1; y++; }
+    return y + '-' + (mo < 10 ? '0' : '') + mo;
+  }
   document.getElementById('cardNumbers').addEventListener('click', function() { navigate('analytics'); });
   var _seeAll=document.getElementById('homeSeeAll'); if (_seeAll) _seeAll.addEventListener('click', function(){ navigate('log'); });
 
@@ -3632,6 +3756,9 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
     if (e.type === 'sale' && e.customerName) parts.push(e.customerName);
     if ((e.type === 'expense' || e.type === 'stock_received') && e.paymentStatus === 'credit' && e.supplierName) parts.push(e.supplierName);
     if (e.type === 'units_lost' && e.note) parts.push(e.note);
+    if (e.type === 'expense' && e.attributionMonth && e.attributionMonth !== e.date.slice(0, 7)) {
+      parts.push('For ' + formatMonthLabel(e.attributionMonth));
+    }
     return parts.join(' \u00B7 ');
   }
   function paymentPillHtml(e) {
@@ -4392,7 +4519,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
   var saleDiscountValue = '';
   var saleDiscountVisible = false;
 
-  function productOptionsHtml(selectedId) {
+  function productOptionsHtml(selectedId, includeNew) {
     var products = DataStore.getProducts().slice().sort(function(a,b){ return a.name.localeCompare(b.name); });
     var html = '<option value="">Select product</option>';
     products.forEach(function(p) {
@@ -4400,6 +4527,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       var sel = p.id === selectedId ? ' selected' : '';
       html += '<option value="' + p.id + '"' + sel + '>' + escapeHtml(p.name) + ' \u2014 ' + priceTxt + '</option>';
     });
+    if (includeNew !== false) html += '<option value="__new__">+ New product</option>';
     return html;
   }
 
@@ -4524,6 +4652,46 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       saleDiscountVisible = false;
     }
     showSaleFormModal();
+  }
+
+  function openQuickAddProduct(callback) {
+    var modalBody = document.getElementById('modalBody');
+    if (!modalBody) return;
+    var overlay = document.createElement('div');
+    overlay.className = 'quick-add-overlay';
+    overlay.innerHTML = '<h3>New product</h3>'
+      + '<div class="form-group"><label class="form-label">Product name</label><input type="text" class="form-input" id="qapName" placeholder="e.g. Chin chin"></div>'
+      + '<div class="form-group"><label class="form-label">Selling price (₦)</label><input type="number" class="form-input" id="qapPrice" min="0" placeholder="0"></div>'
+      + (isProducer() ? '' : '<div class="form-group"><label class="form-label">Cost price (₦)</label><input type="number" class="form-input" id="qapCost" min="0" placeholder="0"></div>')
+      + '<div class="form-error" id="qapErr"></div>'
+      + '<div style="display:flex;gap:8px;margin-top:12px">'
+      +   '<button class="btn btn-secondary" style="flex:1" id="qapCancel">Cancel</button>'
+      +   '<button class="btn btn-primary" style="flex:1" id="qapSave">Save</button>'
+      + '</div>';
+    modalBody.style.position = 'relative';
+    modalBody.appendChild(overlay);
+    document.getElementById('qapName').focus();
+
+    document.getElementById('qapCancel').addEventListener('click', function() {
+      overlay.remove();
+      if (callback) callback(null);
+    });
+    document.getElementById('qapSave').addEventListener('click', function() {
+      var name = (document.getElementById('qapName').value || '').trim();
+      if (!name) { document.getElementById('qapErr').textContent = 'Enter a product name.'; return; }
+      var price = parseFloat(document.getElementById('qapPrice').value);
+      if (isNaN(price) || price < 0) price = null;
+      var costEl = document.getElementById('qapCost');
+      var cost = costEl ? parseFloat(costEl.value) : null;
+      if (costEl && (isNaN(cost) || cost < 0)) cost = null;
+      var product = {
+        id: generateId(), name: name, sellingPrice: price, costPrice: isProducer() ? null : cost,
+        stockQuantity: 0, reorderLevel: 0, deleted: false
+      };
+      DataStore.saveProduct(product);
+      overlay.remove();
+      if (callback) callback(product);
+    });
   }
 
   function refreshDiscountArea() {
@@ -4654,6 +4822,18 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       var line = saleLines.filter(function(l){ return l.id === id; })[0];
       if (!line) return;
       if (e.target.getAttribute('data-action') === 'product') {
+        if (e.target.value === '__new__') {
+          e.target.value = line.productId || '';
+          openQuickAddProduct(function(product) {
+            if (!product) return;
+            line.productId = product.id;
+            line.amount = (product.sellingPrice != null) ? product.sellingPrice * (line.quantity || 0) : 0;
+            line.overridden = false;
+            renderSaleLines();
+            setModalChanged();
+          });
+          return;
+        }
         line.productId = e.target.value;
         var p = DataStore.getProductById(line.productId);
         line.amount = (p && p.sellingPrice != null) ? p.sellingPrice * (line.quantity || 0) : 0;
@@ -4921,8 +5101,16 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
   // ============ LOG AN EXPENSE (B-09) ============
 
   function getExpenseCategories() {
-    if (isProducer()) return ['Ingredients/raw materials','Packaging/materials','Rent','Salaries','Utilities','Subscriptions','Loan repayment','Transport/delivery','Labour/staff','Market/stall fees','Other'];
-    return ['Rent','Salaries','Utilities','Subscriptions','Loan repayment','Transport/delivery','Packaging/materials','Labour/staff','Market/stall fees','Other'];
+    var unpaid = calcUnpaidStock();
+    var hasUnpaid = unpaid.total > 0;
+    if (isProducer()) {
+      var list = ['Ingredients/raw materials','Packaging/materials','Rent','Salaries','Utilities','Subscriptions','Loan repayment','Transport/delivery','Labour/staff','Market/stall fees','Other'];
+      if (hasUnpaid) list.splice(list.indexOf('Rent'), 0, 'Supplier payment (unpaid stock)');
+      return list;
+    }
+    var list2 = ['Rent','Salaries','Utilities','Subscriptions','Loan repayment','Transport/delivery','Packaging/materials','Labour/staff','Market/stall fees','Other'];
+    if (hasUnpaid) list2.unshift('Supplier payment (unpaid stock)');
+    return list2;
   }
 
   function openExpenseForm(existingEntry) {
@@ -4936,6 +5124,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       +   '</select><div class="form-error" id="expCategoryErr"></div>'
       +   '<div id="expCatHint" style="font-size:11px;margin-top:4px;font-style:italic;color:var(--gray-500)"></div></div>'
       + '<div class="form-group"><label class="form-label">Note</label><input type="text" class="form-input" id="expNote" placeholder="Optional" value="' + (e && e.note ? escapeHtml(e.note) : '') + '"></div>'
+      + '<div class="form-group"><label class="form-label">Month this expense is for</label><input type="month" class="form-input" id="expAttrMonth" value="' + (e && e.attributionMonth ? e.attributionMonth : currentMonthStr()) + '"><div style="font-size:11px;margin-top:4px;color:var(--gray-500)">Defaults to this month. Change if the expense belongs to a different month.</div></div>'
       + '<div class="form-group"><label class="form-label">Payment status</label>'
       +   '<div class="toggle-group" id="expPaymentToggle">'
       +     '<button type="button" class="toggle-btn' + (!e || e.paymentStatus === 'paid' ? ' active' : '') + '" data-val="paid">Paid</button>'
@@ -4963,15 +5152,21 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       setModalChanged();
     });
 
-    ['expDate','expAmount','expCategory','expNote','expSupplier','expDueDate'].forEach(function(id) {
+    ['expDate','expAmount','expCategory','expNote','expAttrMonth','expSupplier','expDueDate'].forEach(function(id) {
       var el = document.getElementById(id);
       if (el) { el.addEventListener('input', function(){ setModalChanged(); }); el.addEventListener('change', function(){ setModalChanged(); }); }
     });
-    // Category hint: show COGS vs opex classification for producers
+    // Category hint: show COGS vs opex classification for producers, and unpaid stock balance
     function updateExpCatHint() {
       var hint = document.getElementById('expCatHint');
       if (!hint) return;
       var cat = document.getElementById('expCategory').value;
+      if (cat === 'Supplier payment (unpaid stock)') {
+        var us = calcUnpaidStock();
+        hint.textContent = 'Unpaid stock balance: ' + formatNaira(us.total) + '. This payment will reduce it.';
+        hint.style.color = 'var(--teal-dark)';
+        return;
+      }
       if (!cat || !isProducer()) { hint.textContent = ''; return; }
       if (COGS_CATEGORIES[cat]) { hint.textContent = 'This counts as cost of goods sold in your P&L.'; hint.style.color = 'var(--teal-dark)'; }
       else { hint.textContent = 'This counts as an operating expense in your P&L.'; hint.style.color = 'var(--gray-500)'; }
@@ -4993,12 +5188,14 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
 
       var date = document.getElementById('expDate').value || todayStr();
       var note = document.getElementById('expNote').value.trim() || null;
+      var attrMonth = document.getElementById('expAttrMonth').value || null;
       var dueDateRaw = document.getElementById('expDueDate').value || null;
       var supplierName = expPaymentStatus === 'credit' ? supplierNameRaw : null;
       var dueDate = expPaymentStatus === 'credit' ? dueDateRaw : null;
 
       if (e) {
         e.date = date; e.amount = amount; e.category = category; e.note = note;
+        e.attributionMonth = attrMonth;
         e.paymentStatus = expPaymentStatus; e.supplierName = supplierName; e.dueDate = dueDate;
         DataStore.saveEntry(e);
         closeModal();
@@ -5006,8 +5203,8 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       } else {
         var entry = {
           id: generateId(), type: 'expense', date: date, createdAt: new Date().toISOString(),
-          amount: amount, category: category, note: note, paymentStatus: expPaymentStatus,
-          supplierName: supplierName, dueDate: dueDate
+          amount: amount, category: category, note: note, attributionMonth: attrMonth,
+          paymentStatus: expPaymentStatus, supplierName: supplierName, dueDate: dueDate
         };
         DataStore.saveEntry(entry);
         closeModal();
@@ -5032,6 +5229,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       + '<div class="form-group"><label class="form-label">Product</label><select class="form-select" id="srProduct">'
       +   '<option value="">Select product</option>'
       +   products.map(function(p){ return '<option value="' + p.id + '"' + ((e && e.productId === p.id) ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>'; }).join('')
+      +   '<option value="__new__">+ New product</option>'
       +   '</select><div class="form-error" id="srProductErr"></div></div>'
       + '<div class="form-group"><label class="form-label">Quantity</label><input type="number" class="form-input" id="srQty" min="1" value="' + (e ? e.quantity : '') + '"><div class="form-error" id="srQtyErr"></div></div>'
       + '<div class="form-group"><label class="form-label">Total cost (\u20A6)</label><input type="number" class="form-input" id="srCost" min="0" value="' + (e ? e.costTotal : '') + '" placeholder="0"></div>'
@@ -5051,6 +5249,49 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
     openModal(html, e ? 'Edit stock received' : 'Log stock received');
 
     var srPaymentStatus = e ? e.paymentStatus : 'paid';
+    var srCostOverridden = !!e; // if editing, treat as overridden initially
+
+    function srAutoFillCost() {
+      if (srCostOverridden) return;
+      var pid = document.getElementById('srProduct').value;
+      var p = pid ? DataStore.getProductById(pid) : null;
+      var qty = parseInt(document.getElementById('srQty').value, 10) || 0;
+      if (p && p.costPrice != null && qty > 0) {
+        var total = qty * p.costPrice;
+        document.getElementById('srCost').value = total;
+      }
+    }
+
+    document.getElementById('srProduct').addEventListener('change', function() {
+      if (this.value === '__new__') {
+        this.value = '';
+        openQuickAddProduct(function(product) {
+          if (!product) return;
+          // Rebuild dropdown with new product selected
+          var sel = document.getElementById('srProduct');
+          var prods = DataStore.getProducts();
+          sel.innerHTML = '<option value="">Select product</option>'
+            + prods.map(function(p){ return '<option value="' + p.id + '"' + (p.id === product.id ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>'; }).join('')
+            + '<option value="__new__">+ New product</option>';
+          srCostOverridden = false;
+          srAutoFillCost();
+          setModalChanged();
+        });
+        return;
+      }
+      srCostOverridden = false;
+      srAutoFillCost();
+      setModalChanged();
+    });
+    document.getElementById('srQty').addEventListener('input', function() {
+      srAutoFillCost();
+      setModalChanged();
+    });
+    document.getElementById('srCost').addEventListener('input', function() {
+      srCostOverridden = true;
+      setModalChanged();
+    });
+
     document.getElementById('srPaymentToggle').addEventListener('click', function(ev) {
       var btn = ev.target.closest('.toggle-btn');
       if (!btn) return;
@@ -5062,7 +5303,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
       setModalChanged();
     });
 
-    ['srDate','srProduct','srQty','srCost','srSupplier','srDueDate'].forEach(function(id) {
+    ['srDate','srSupplier','srDueDate'].forEach(function(id) {
       var el = document.getElementById(id);
       if (el) { el.addEventListener('input', function(){ setModalChanged(); }); el.addEventListener('change', function(){ setModalChanged(); }); }
     });
@@ -5722,7 +5963,7 @@ try { applyTheme(localStorage.getItem('baseline_theme') || 'system'); } catch (e
     var due = inv.total;
     if (!paid && entry && entry.paymentStatus === 'credit') due = Math.max(0, DataStore.getCreditBalance(entry.id));
     var bank = s.bankDetails;
-    var disc = entry && entry.discount && entry.discount.applied > 0 ? entry.discount : null;
+    var disc = (inv.discount && inv.discount.applied > 0) ? inv.discount : (entry && entry.discount && entry.discount.applied > 0 ? entry.discount : null);
     var subtotal = inv.lineItems.reduce(function(s, li) { return s + (li.amount || 0); }, 0);
     return {
       businessName: s.businessName || 'Baseline',
@@ -7567,6 +7808,7 @@ window.renderIcons = function(root){
   var invOnlyLineId = 0;
   var invOnlyCustomer = '', invOnlyNote = '', invOnlyDue = '', invOnlyDate = '';
   var invOnlyEditingId = null;
+  var invOnlyDiscountType = 'amount', invOnlyDiscountValue = '', invOnlyDiscountVisible = false;
   function openInvoiceOnlyForm(editingInvoiceId) {
     invOnlyEditingId = editingInvoiceId || null;
     if (invOnlyEditingId) {
@@ -7581,18 +7823,77 @@ window.renderIcons = function(root){
         invOnlyNote = inv.note || '';
         invOnlyDue = inv.dueDate || '';
         invOnlyDate = inv.date || todayStr();
+        if (inv.discount && inv.discount.applied > 0) {
+          invOnlyDiscountType = inv.discount.type || 'amount';
+          invOnlyDiscountValue = String(inv.discount.value || '');
+          invOnlyDiscountVisible = true;
+        } else {
+          invOnlyDiscountType = 'amount'; invOnlyDiscountValue = ''; invOnlyDiscountVisible = false;
+        }
         showInvoiceOnlyForm();
         return;
       }
     }
     invOnlyLines = [{id: ++invOnlyLineId, productId:'', quantity:1, amount:0, overridden:false}];
     invOnlyCustomer = ''; invOnlyNote = ''; invOnlyDue = ''; invOnlyDate = todayStr();
+    invOnlyDiscountType = 'amount'; invOnlyDiscountValue = ''; invOnlyDiscountVisible = false;
     showInvoiceOnlyForm();
   }
-  function invOnlyTotal() { return invOnlyLines.reduce(function(s, l){ return s + (parseFloat(l.amount) || 0); }, 0); }
+  function invOnlySubtotal() { return invOnlyLines.reduce(function(s, l){ return s + (parseFloat(l.amount) || 0); }, 0); }
+  function computeInvOnlyDiscount(subtotal) {
+    var val = parseFloat(invOnlyDiscountValue) || 0;
+    if (val <= 0) return 0;
+    if (invOnlyDiscountType === 'percent') { val = Math.min(val, 100); return Math.round(subtotal * val / 100); }
+    return Math.min(val, subtotal);
+  }
+  function invOnlyTotal() {
+    var sub = invOnlySubtotal();
+    return sub - (invOnlyDiscountVisible ? computeInvOnlyDiscount(sub) : 0);
+  }
+  function updateInvOnlyTotal() {
+    var sub = invOnlySubtotal();
+    var disc = invOnlyDiscountVisible ? computeInvOnlyDiscount(sub) : 0;
+    var total = sub - disc;
+    var el = document.getElementById('invOnlyTotalValue'); if (el) el.textContent = formatNaira(total);
+    var sumEl = document.getElementById('invOnlyDiscountSummary');
+    if (sumEl) {
+      if (disc > 0) {
+        var label = invOnlyDiscountType === 'percent' ? 'Discount (' + (parseFloat(invOnlyDiscountValue) || 0) + '%)' : 'Discount';
+        sumEl.innerHTML = '<span>' + label + '</span><span class="discount-amt">−' + formatNaira(disc) + '</span>';
+        sumEl.style.display = '';
+      } else { sumEl.style.display = 'none'; }
+    }
+    var subEl = document.getElementById('invOnlySubtotalRow'); if (subEl) subEl.style.display = disc > 0 ? '' : 'none';
+    var subVal = document.getElementById('invOnlySubtotalValue'); if (subVal) subVal.textContent = formatNaira(sub);
+  }
+  function refreshInvOnlyDiscount() {
+    var area = document.getElementById('invOnlyDiscountArea'); if (!area) return;
+    if (invOnlyDiscountVisible) {
+      area.innerHTML = '<div class="sale-discount-row">'
+        + '<div class="sale-discount-toggle"><button type="button" data-dtype="amount" class="' + (invOnlyDiscountType === 'amount' ? 'active' : '') + '">₦</button><button type="button" data-dtype="percent" class="' + (invOnlyDiscountType === 'percent' ? 'active' : '') + '">%</button></div>'
+        + '<input type="number" class="form-input sale-discount-input" id="invOnlyDiscountInput" placeholder="Discount" min="0" value="' + (invOnlyDiscountValue || '') + '">'
+        + '<button type="button" class="sale-discount-remove" id="invOnlyDiscountRemove">×</button>'
+        + '</div>';
+    } else {
+      area.innerHTML = '<span class="sale-discount-link" id="invOnlyDiscountAdd">+ Add discount</span>';
+    }
+    bindInvOnlyDiscountListeners();
+    updateInvOnlyTotal();
+  }
+  function bindInvOnlyDiscountListeners() {
+    var addBtn = document.getElementById('invOnlyDiscountAdd');
+    if (addBtn) addBtn.addEventListener('click', function() { invOnlyDiscountVisible = true; invOnlyDiscountValue = ''; refreshInvOnlyDiscount(); var inp = document.getElementById('invOnlyDiscountInput'); if (inp) inp.focus(); });
+    var removeBtn = document.getElementById('invOnlyDiscountRemove');
+    if (removeBtn) removeBtn.addEventListener('click', function() { invOnlyDiscountVisible = false; invOnlyDiscountValue = ''; refreshInvOnlyDiscount(); setModalChanged(); });
+    var discInput = document.getElementById('invOnlyDiscountInput');
+    if (discInput) discInput.addEventListener('input', function() { invOnlyDiscountValue = this.value; updateInvOnlyTotal(); setModalChanged(); });
+    var toggleArea = document.querySelector('#invOnlyDiscountArea .sale-discount-toggle');
+    if (toggleArea) toggleArea.addEventListener('click', function(e) { var btn = e.target.closest('[data-dtype]'); if (!btn) return; invOnlyDiscountType = btn.getAttribute('data-dtype'); var btns = toggleArea.querySelectorAll('button'); for (var i = 0; i < btns.length; i++) btns[i].classList.toggle('active', btns[i] === btn); updateInvOnlyTotal(); setModalChanged(); });
+  }
   function invOnlyLineHtml(line) {
     var options = ['<option value="">Select product</option>'];
     DataStore.getProducts().forEach(function(p) { options.push('<option value="' + escAttr(p.id) + '"' + (line.productId === p.id ? ' selected' : '') + '>' + escapeHtml(p.name) + '</option>'); });
+    options.push('<option value="__new__">+ New product</option>');
     var removeHtml = invOnlyLines.length > 1 ? '<button type="button" class="sale-line-remove" data-action="remove" aria-label="Remove"><span data-icon="x" style="width:16px;height:16px;display:inline-flex"></span></button>' : '';
     return '<div class="sale-line" data-line-id="' + line.id + '">'
       + '<div class="sale-line-row">'
@@ -7608,7 +7909,7 @@ window.renderIcons = function(root){
     var host = document.getElementById('invOnlyLines'); if (!host) return;
     host.innerHTML = invOnlyLines.map(invOnlyLineHtml).join('');
     try { window.renderIcons(host); } catch (e) {}
-    document.getElementById('invOnlyTotalValue').textContent = formatNaira(invOnlyTotal());
+    updateInvOnlyTotal();
   }
   function showInvoiceOnlyForm() {
     var html = ''
@@ -7616,6 +7917,17 @@ window.renderIcons = function(root){
       +   '<input type="date" class="form-input" id="invOnlyDate" value="' + invOnlyDate + '"></div>'
       + '<div id="invOnlyLines"></div>'
       + '<button type="button" class="btn btn-secondary btn-sm" id="invOnlyAddLine" style="margin-bottom:16px">+ Add product</button>'
+      + '<div id="invOnlyDiscountArea">'
+      +   (invOnlyDiscountVisible
+            ? '<div class="sale-discount-row">'
+            +   '<div class="sale-discount-toggle"><button type="button" data-dtype="amount" class="' + (invOnlyDiscountType === 'amount' ? 'active' : '') + '">₦</button><button type="button" data-dtype="percent" class="' + (invOnlyDiscountType === 'percent' ? 'active' : '') + '">%</button></div>'
+            +   '<input type="number" class="form-input sale-discount-input" id="invOnlyDiscountInput" placeholder="Discount" min="0" value="' + (invOnlyDiscountValue || '') + '">'
+            +   '<button type="button" class="sale-discount-remove" id="invOnlyDiscountRemove">×</button>'
+            + '</div>'
+            : '<span class="sale-discount-link" id="invOnlyDiscountAdd">+ Add discount</span>')
+      + '</div>'
+      + '<div class="sale-discount-summary" id="invOnlyDiscountSummary" style="display:none"></div>'
+      + '<div class="sale-discount-summary" id="invOnlySubtotalRow" style="display:none"><span>Subtotal</span><span id="invOnlySubtotalValue">₦0</span></div>'
       + '<div class="sale-total-row"><span>Total</span><span class="sale-total-value" id="invOnlyTotalValue">₦0</span></div>'
       + '<div class="form-group"><label class="form-label">Customer name</label>'
       +   '<input type="text" class="form-input" id="invOnlyCustomer" placeholder="Required" autocomplete="off" value="' + escapeHtml(invOnlyCustomer) + '">'
@@ -7638,18 +7950,30 @@ window.renderIcons = function(root){
         line.quantity = parseInt(e.target.value, 10) || 0;
         if (!line.overridden) { var p = DataStore.getProductById(line.productId); line.amount = (p && p.sellingPrice != null) ? p.sellingPrice * line.quantity : 0; lineEl.querySelector('.sale-line-amount').value = line.amount; }
       } else if (act === 'amount') { line.overridden = true; line.amount = parseFloat(e.target.value) || 0; }
-      document.getElementById('invOnlyTotalValue').textContent = formatNaira(invOnlyTotal());
+      updateInvOnlyTotal();
       setModalChanged();
     });
     lineHost.addEventListener('change', function(e) {
       if (e.target.getAttribute('data-action') !== 'product') return;
       var lineEl = e.target.closest('.sale-line'); var id = parseInt(lineEl.getAttribute('data-line-id'), 10);
       var line = invOnlyLines.filter(function(l){ return l.id === id; })[0]; if (!line) return;
+      if (e.target.value === '__new__') {
+        e.target.value = line.productId || '';
+        openQuickAddProduct(function(product) {
+          if (!product) return;
+          line.productId = product.id;
+          line.amount = (product.sellingPrice != null) ? product.sellingPrice * (line.quantity || 1) : 0;
+          line.overridden = false;
+          renderInvOnlyLines();
+          setModalChanged();
+        });
+        return;
+      }
       line.productId = e.target.value; line.overridden = false;
       var p = DataStore.getProductById(line.productId);
       line.amount = (p && p.sellingPrice != null) ? p.sellingPrice * (line.quantity || 1) : 0;
       var amtInp = lineEl.querySelector('.sale-line-amount'); if (amtInp) amtInp.value = line.amount;
-      document.getElementById('invOnlyTotalValue').textContent = formatNaira(invOnlyTotal());
+      updateInvOnlyTotal();
       setModalChanged();
     });
     lineHost.addEventListener('click', function(e) {
@@ -7663,6 +7987,7 @@ window.renderIcons = function(root){
       renderInvOnlyLines(); setModalChanged();
     });
     ['invOnlyCustomer','invOnlyNote','invOnlyDue','invOnlyDate'].forEach(function(id){ var el = document.getElementById(id); if (el) el.addEventListener('input', setModalChanged); });
+    bindInvOnlyDiscountListeners();
     document.getElementById('invOnlyCreateBtn').addEventListener('click', savePendingInvoice);
   }
   function savePendingInvoice() {
@@ -7678,7 +8003,10 @@ window.renderIcons = function(root){
     var lines = invOnlyLines.filter(function(l) { return l.productId && l.quantity > 0; });
     if (lines.length === 0) { showToast('Add at least one product line.', 'error'); return; }
     if (errs > 0) return;
-    var total = lines.reduce(function(s, l){ return s + (parseFloat(l.amount) || 0); }, 0);
+    var subtotal = lines.reduce(function(s, l){ return s + (parseFloat(l.amount) || 0); }, 0);
+    var invDiscApplied = invOnlyDiscountVisible ? computeInvOnlyDiscount(subtotal) : 0;
+    var invDiscObj = invDiscApplied > 0 ? { type: invOnlyDiscountType, value: parseFloat(invOnlyDiscountValue) || 0, applied: invDiscApplied } : null;
+    var total = subtotal - invDiscApplied;
     var lineItemsOut = lines.map(function(l) {
       var p = DataStore.getProductById(l.productId);
       return { productId: l.productId, productName: p ? p.name : '', quantity: l.quantity, unitPrice: (l.quantity > 0 ? Math.round((parseFloat(l.amount) || 0) / l.quantity) : 0), amount: parseFloat(l.amount) || 0 };
@@ -7690,6 +8018,8 @@ window.renderIcons = function(root){
       inv.customerName = customer;
       inv.date = date;
       inv.lineItems = lineItemsOut;
+      inv.subtotal = subtotal;
+      inv.discount = invDiscObj;
       inv.total = total;
       inv.note = note;
       inv.dueDate = due;
@@ -7709,6 +8039,7 @@ window.renderIcons = function(root){
       customerName: customer,
       date: date,
       lineItems: lineItemsOut,
+      subtotal: subtotal, discount: invDiscObj,
       total: total, note: note, status: 'pending', dueDate: due, createdAt: new Date().toISOString()
     };
     DataStore.saveInvoice(inv);
